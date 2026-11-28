@@ -23,6 +23,7 @@ import java.time.ZoneOffset;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -79,5 +80,6 @@ class RateLimitFilterAllowStrategyTest {
         when(accountService.get(999999L)).thenThrow(new nip.edu.jobprep.exceptions.AccountNotFoundException("account 999999 not found"));
         mvc.perform(get("/v1/account/999999").header("X-API-Key", "key-ok"))
                 .andExpect(status().isNotFound());
+        verify(metrics).outage("client-a", "allow");
     }
 }

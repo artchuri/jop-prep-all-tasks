@@ -66,57 +66,55 @@ public final class RateLimitFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request,
                                     @NonNull HttpServletResponse response,
                                     @NonNull FilterChain chain) throws ServletException, IOException {
+        var http = metrics.incoming();
+        request.setAttribute(RateLimitMetrics.REQUEST_ATTRIBUTE, http);
         RateLimitProperties.ClientSpec client = apiKeyResolver.resolve(request.getHeader("X-API-Key"));
         if (client == null) {
-            metrics.unauthorized();
             problem(response, 401, "unauthorized", "missing or unknown api key", "UNAUTHORIZED", null);
             return;
         }
         EndpointClassifier.Endpoint endpoint =
                 endpointClassifier.classify(request.getMethod(), pathWithinApplication(request));
+        metrics.identify(http, client.name(), endpoint.id());
         long nowMs = clock.millis();
-        double limit = endpoint.limitPerMinute() / 60000.0 * properties.windowMs()
+        double limit = ((double) endpoint.limitPerMinute() * properties.windowMs()) / 60_000.0
                 * peakProfiles.multiplierAt(nowMs);
         RateLimiter.Reservation reservation;
         try {
             reservation = rateLimiter.reserve(client, endpoint, limit, nowMs);
         } catch (RateLimitOutageException e) {
-            metrics.outage(client.name());
-            if (properties.outageStrategy().equals("allow")) {
+            String strategy = properties.outageStrategy();
+            metrics.outage(client.name(), strategy);
+            if (strategy.equals("allow")) {
                 chain.doFilter(request, response);
-                return;
             } else {
                 problem(response, 503, "service unavailable",
                         "rate limiter is temporarily unavailable, retry", "RATE_LIMITER_UNAVAILABLE",
-                        properties.outageRetryAfterSeconds());
+                        properties.outageRetryAfterSeconds().longValue());
             }
             return;
         }
         if (!reservation.allowed()) {
-            metrics.rejected(client.name(), endpoint.id());
+            metrics.rejected(http);
             problem(response, 429, "rate limit exceeded",
                     "client " + client.name() + " exceeded the limit for " + endpoint.id(),
                     "RATE_LIMITED",
-                    (int) Math.max(1, Math.ceil(reservation.retryAfterMs() / 1000.0)));
+                    Math.max(1L, Math.ceilDiv(reservation.retryAfterMs(), 1000L)));
             return;
         }
         metrics.reservationStarted();
+        boolean handlerReturned = false;
         try {
             chain.doFilter(request, response);
-            switch (SlotOutcome.of(response.getStatus())) {
-                case ACCEPTED -> metrics.accepted(client.name(), endpoint.id());
-                case COUNTED -> metrics.counted(client.name(), endpoint.id());
-                case REFUNDED -> {
-                    rateLimiter.refund(reservation);
-                    metrics.refunded(client.name(), endpoint.id());
-                }
-            }
-        } catch (ServletException | IOException | RuntimeException e) {
-            rateLimiter.refund(reservation);
-            metrics.refunded(client.name(), endpoint.id());
-            throw e;
+            handlerReturned = true;
         } finally {
-            metrics.reservationClosed();
+            try {
+                if (!handlerReturned || SlotOutcome.of(response.getStatus()) == SlotOutcome.REFUNDED) {
+                    metrics.refund(client.name(), endpoint.id(), rateLimiter.refund(reservation));
+                }
+            } finally {
+                metrics.reservationClosed();
+            }
         }
     }
 
@@ -125,7 +123,7 @@ public final class RateLimitFilter extends OncePerRequestFilter {
                          String title,
                          String detail,
                          String code,
-                         Integer retryAfterSeconds) throws IOException {
+                         Long retryAfterSeconds) throws IOException {
         response.setStatus(status);
         if (retryAfterSeconds != null) {
             response.setHeader("Retry-After", String.valueOf(retryAfterSeconds));

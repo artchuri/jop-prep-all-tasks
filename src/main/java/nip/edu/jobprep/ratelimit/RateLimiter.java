@@ -41,9 +41,11 @@ public final class RateLimiter {
         }
     }
 
-    public void refund(Reservation reservation) {
-        if (!reservation.allowed()) return;
-        scripts.refund(reservation.bucketKey());
+    public RateLimitScripts.RefundResult refund(Reservation reservation) {
+        if (!reservation.allowed()) {
+            return RateLimitScripts.RefundResult.NO_SLOT;
+        }
+        return scripts.refund(reservation.bucketKey());
     }
 
     public static String clientTag(String apiKey) {

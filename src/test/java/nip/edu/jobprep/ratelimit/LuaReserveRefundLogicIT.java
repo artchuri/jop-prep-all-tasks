@@ -78,6 +78,35 @@ class LuaReserveRefundLogicIT {
         RateLimitScripts.ReserveResult rejected = reserve(now + 3);
         assertThat(rejected.allowed()).isFalse();
         assertThat(rejected.retryAfterMs()).isBetween(1L, WINDOW);
+        assertThat(rejected.retryAfterMs() % 1000).isZero();
+    }
+
+    @Test
+    void retryAfterFindsEarliestAdmissibleWholeSecondAcrossBoundary() {
+        long base = (8_000_000L / WINDOW) * WINDOW;
+        long now = base + WINDOW - 1;
+        assertThat(reserve(now - 3_000).allowed()).isTrue();
+        assertThat(reserve(now - 2_000).allowed()).isTrue();
+        assertThat(reserve(now - 1_000).allowed()).isTrue();
+
+        RateLimitScripts.ReserveResult rejected = reserve(now);
+        assertThat(rejected.allowed()).isFalse();
+        assertThat(rejected.retryAfterMs()).isEqualTo(21_000L);
+
+        assertThat(reserve(now + 20_000).allowed()).isFalse();
+        assertThat(reserve(now + 21_000).allowed()).isTrue();
+    }
+
+    @Test
+    void retryAfterCanSpanTwoWindowsWhenCurrentBucketAloneExceedsLimit() {
+        long now = 6_000_000_000L;
+        long bucket = Math.floorDiv(now, WINDOW);
+        String currentKey = "{" + RateLimiter.clientTag("k") + "}:rate:t:b" + bucket;
+        String previousKey = "{" + RateLimiter.clientTag("k") + "}:rate:t:b" + (bucket - 1);
+        redis.opsForValue().set(currentKey, "1");
+        RateLimitScripts.ReserveResult rejected = scripts.reserve(List.of(currentKey, previousKey), now, WINDOW, 1.0);
+        assertThat(rejected.allowed()).isFalse();
+        assertThat(rejected.retryAfterMs()).isEqualTo(120_000L);
     }
 
     @Test
@@ -102,7 +131,8 @@ class LuaReserveRefundLogicIT {
 
     @Test
     void refundOnEmptyBucketIsNoop() {
-        assertThat(scripts.refund("{" + RateLimiter.clientTag("k") + "}:rate:ghost:b1")).isEqualTo(0L);
+        assertThat(scripts.refund("{" + RateLimiter.clientTag("k") + "}:rate:ghost:b1"))
+                .isEqualTo(RateLimitScripts.RefundResult.NO_SLOT);
     }
 
     @Test
@@ -126,5 +156,13 @@ class LuaReserveRefundLogicIT {
         double u0 = reserve(now).used();
         double u1 = reserve(now + 1).used();
         assertThat(u1).isGreaterThan(u0);
+    }
+
+    @Test
+    void refundReportsReturnedSlot() {
+        long now = 7_000_000L;
+        reserve(now);
+        assertThat(scripts.refund("{" + RateLimiter.clientTag("k") + "}:rate:t:b" + Math.floorDiv(now, WINDOW)))
+                .isEqualTo(RateLimitScripts.RefundResult.RETURNED);
     }
 }

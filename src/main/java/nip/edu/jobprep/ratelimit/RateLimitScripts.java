@@ -60,20 +60,35 @@ public final class RateLimitScripts implements DisposableBean {
         }
     }
 
-    public Long refund(String key) {
+    public RefundResult refund(String key) {
         long start = System.nanoTime();
-        boolean failed = false;
+        boolean failed = true;
         try {
-            return redis.execute(REFUND_LONG_SCRIPT, List.of(key));
+            Long result = redis.execute(REFUND_LONG_SCRIPT, List.of(key));
+            if (Long.valueOf(1L).equals(result)) {
+                failed = false;
+                return RefundResult.RETURNED;
+            }
+            if (Long.valueOf(0L).equals(result)) {
+                failed = false;
+                return RefundResult.NO_SLOT;
+            }
+            log.warn("rate limit refund returned an unexpected result");
+            return RefundResult.UNCONFIRMED;
         } catch (RuntimeException e) {
-            failed = true;
-            metrics.redisErrorRefund();
-            log.warn("rate limit refund failed (slot left to TTL out): {}: {}",
+            log.warn("rate limit refund unconfirmed: {}: {}",
                     e.getClass().getSimpleName(), e.getMessage());
-            return null;
+            return RefundResult.UNCONFIRMED;
         } finally {
+            if (failed) {
+                metrics.redisErrorRefund();
+            }
             metrics.evalRefund(failed, System.nanoTime() - start);
         }
+    }
+
+    public enum RefundResult {
+        RETURNED, NO_SLOT, UNCONFIRMED
     }
 
     public record ReserveResult(boolean allowed, long retryAfterMs, double used) {

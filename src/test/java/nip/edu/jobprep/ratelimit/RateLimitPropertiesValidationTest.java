@@ -29,6 +29,46 @@ class RateLimitPropertiesValidationTest {
     }
 
     @Test
+    void smallestWindowSupportingBaseLimitsPasses() {
+        assertThatCode(() -> new RateLimitProperties(
+                false, "reject", "/v1", 100L, 600, 30,
+                List.of(), List.of(getAccount(600)), 16, 8, 2, 25, List.of()
+        )).doesNotThrowAnyException();
+    }
+
+    @Test
+    void windowBelowBaseDefaultLimitFails() {
+        assertThatIllegalArgumentException().isThrownBy(() -> new RateLimitProperties(
+                false, "reject", "/v1", 99L, 600, 30,
+                List.of(), List.of(), 16, 8, 2, 25, List.of()
+        ));
+    }
+
+    @Test
+    void windowBelowBaseEndpointLimitFails() {
+        assertThatIllegalArgumentException().isThrownBy(() -> new RateLimitProperties(
+                false, "reject", "/v1", 99L, 600, 30,
+                List.of(), List.of(getAccount(600)), 16, 8, 2, 25, List.of()
+        ));
+    }
+
+    @Test
+    void trailingSlashIsNormalizedAndRootSlashIsPreserved() {
+        RateLimitProperties withSlash = new RateLimitProperties(
+                false, "reject", "/v1/", 60000L, 600, 30,
+                List.of(), List.of(), 16, 8, 2, 25, List.of());
+        RateLimitProperties withoutSlash = new RateLimitProperties(
+                false, "reject", "/v1", 60000L, 600, 30,
+                List.of(), List.of(), 16, 8, 2, 25, List.of());
+        RateLimitProperties root = new RateLimitProperties(
+                false, "reject", "/", 60000L, 600, 30,
+                List.of(), List.of(), 16, 8, 2, 25, List.of());
+
+        org.assertj.core.api.Assertions.assertThat(withSlash.pathPrefix()).isEqualTo(withoutSlash.pathPrefix());
+        org.assertj.core.api.Assertions.assertThat(root.pathPrefix()).isEqualTo("/");
+    }
+
+    @Test
     void blankApiKeyFails() {
         assertThatIllegalArgumentException().isThrownBy(() ->
                 new RateLimitProperties(false, "reject", "/v1", 60000L, 600, 30,

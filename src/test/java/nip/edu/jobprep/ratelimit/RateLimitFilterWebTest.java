@@ -112,10 +112,10 @@ class RateLimitFilterWebTest {
 
     @Test
     void rejectedIs429WithRetryAfter() throws Exception {
-        when(limiter.reserve(any(), any(), anyDouble(), anyLong())).thenReturn(rejected(15000L));
+        when(limiter.reserve(any(), any(), anyDouble(), anyLong())).thenReturn(rejected(15001L));
         mvc.perform(get("/v1/account/1").header("X-API-Key", "key-ok"))
                 .andExpect(status().isTooManyRequests())
-                .andExpect(header().string("Retry-After", "15"));
+                .andExpect(header().string("Retry-After", "16"));
     }
 
     @Test
@@ -136,11 +136,4 @@ class RateLimitFilterWebTest {
         Mockito.verify(limiter, Mockito.never()).refund(any());
     }
 
-    @Test
-    void outageWithAllowStrategyPassesThrough() throws Exception {
-        when(limiter.reserve(any(), any(), anyDouble(), anyLong()))
-                .thenThrow(new RateLimitOutageException(new RuntimeException("redis down")));
-        mvc.perform(get("/v1/account/1").header("X-API-Key", "key-ok"))
-                .andExpect(status().isServiceUnavailable());
-    }
 }

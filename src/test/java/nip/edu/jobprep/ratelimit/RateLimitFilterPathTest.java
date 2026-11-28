@@ -20,6 +20,15 @@ class RateLimitFilterPathTest {
                 Clock.systemUTC(), null);
     }
 
+    private static RateLimitFilter filterWithPrefix(String prefix) {
+        RateLimitProperties properties = new RateLimitProperties(
+                true, "reject", prefix, 60000L, 600, 30,
+                List.of(new RateLimitProperties.ClientSpec("c", "k")),
+                List.of(), 16, 8, 2, 25, List.of());
+        return new RateLimitFilter(properties, null, null, null, null, null,
+                Clock.systemUTC(), null);
+    }
+
     private static MockHttpServletRequest request(String uri) {
         MockHttpServletRequest r = new MockHttpServletRequest();
         r.setRequestURI(uri);
@@ -52,6 +61,19 @@ class RateLimitFilterPathTest {
     @Test
     void siblingPrefixDoesNotMatch() {
         assertThat(filter(true).shouldNotFilter(request("/v10/account/1"))).isTrue();
+    }
+
+    @Test
+    void trailingSlashPrefixMatchesSamePathsAndStillExcludesSiblings() {
+        RateLimitFilter withSlash = filterWithPrefix("/v1/");
+        RateLimitFilter withoutSlash = filterWithPrefix("/v1");
+
+        assertThat(withSlash.shouldNotFilter(request("/v1/account/1"))).isFalse();
+        assertThat(withSlash.shouldNotFilter(request("/v1"))).isFalse();
+        assertThat(withSlash.shouldNotFilter(request("/v10/account/1"))).isTrue();
+        assertThat(withSlash.shouldNotFilter(request("/v1evil/account/1"))).isTrue();
+        assertThat(withSlash.shouldNotFilter(request("/v1/account/1")))
+                .isEqualTo(withoutSlash.shouldNotFilter(request("/v1/account/1")));
     }
 
     @Test

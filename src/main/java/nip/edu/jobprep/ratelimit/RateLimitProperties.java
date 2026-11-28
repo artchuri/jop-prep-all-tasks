@@ -34,9 +34,14 @@ public record RateLimitProperties(
                 "rate-limit.outage-strategy must be reject or allow");
         require(pathPrefix != null && pathPrefix.startsWith("/"),
                 "rate-limit.path-prefix must be set explicitly and start with a slash");
+        if (pathPrefix.length() > 1 && pathPrefix.endsWith("/")) {
+            pathPrefix = pathPrefix.substring(0, pathPrefix.length() - 1);
+        }
         require(windowMs != null && windowMs > 0, "rate-limit.window-ms must be set explicitly and positive");
         require(defaultLimitPerMinute != null && defaultLimitPerMinute > 0,
                 "rate-limit.default-limit-per-minute must be set explicitly and positive");
+        require(windowMs >= Math.ceilDiv(60000L, defaultLimitPerMinute),
+                "rate-limit.window-ms is too small for rate-limit.default-limit-per-minute");
         require(outageRetryAfterSeconds != null && outageRetryAfterSeconds > 0,
                 "rate-limit.outage-retry-after-seconds must be set explicitly and positive");
         require(poolMaxActive != null && poolMaxIdle != null && poolMinIdle != null && poolCommandTimeoutMs != null
@@ -69,6 +74,8 @@ public record RateLimitProperties(
             require(e.pattern() != null && e.pattern().startsWith("/"),
                     "rate-limit.endpoints." + e.id() + ".pattern must start with a slash");
             require(e.limitPerMinute() > 0, "rate-limit.endpoints." + e.id() + ".limit-per-minute must be positive");
+            require(windowMs >= Math.ceilDiv(60000L, e.limitPerMinute()),
+                    "rate-limit.window-ms is too small for rate-limit.endpoints." + e.id() + ".limit-per-minute");
         }
 
         require(peakProfiles != null, "rate-limit.peak-profiles must be configured explicitly (use [] when none)");

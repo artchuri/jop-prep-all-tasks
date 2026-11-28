@@ -5,6 +5,8 @@ import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.tomcat.servlet.TomcatServletWebServerFactory;
+import org.springframework.boot.web.server.WebServerFactoryCustomizer;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -20,9 +22,15 @@ import java.time.Duration;
 @EnableConfigurationProperties(RateLimitProperties.class)
 public class RateLimitConfig {
     @Bean
-    @ConditionalOnProperty(name = "rate-limit.enabled", havingValue = "true")
     public RateLimitMetrics rateLimitMetrics(MeterRegistry meters, RateLimitProperties properties) {
         return new RateLimitMetrics(meters, properties);
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = "rate-limit.enabled", havingValue = "true")
+    public WebServerFactoryCustomizer<TomcatServletWebServerFactory> rateLimitHttpCompletion(RateLimitMetrics metrics) {
+        return factory -> factory.addContextCustomizers(
+                context -> context.getPipeline().addValve(new RateLimitHttpCompletion(metrics)));
     }
 
     @Bean

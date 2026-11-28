@@ -92,6 +92,10 @@ class RateLimitOutageProxyIT extends AbstractCacheIntegrationTest {
         assertThat(outage.body()).contains("RATE_LIMITER_UNAVAILABLE");
         assertThat(meters.get("rate_limit_outage_total").tags("client", "sat-client").counter().count())
                 .isGreaterThanOrEqualTo(1.0);
+        assertThat(meters.get("rate_limit_outage_strategy_total").tag("strategy", "reject").counter().count())
+                .isEqualTo(1.0);
+        assertThat(meters.get("rate_limit_outage_strategy_total").tag("strategy", "allow").counter().count())
+                .isZero();
         TestRedis.REDIS_PROXY.setConnectionCut(false);
         Reply recovered = getAccount();
         assertThat(recovered.status()).isEqualTo(200);

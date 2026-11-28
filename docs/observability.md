@@ -47,9 +47,11 @@ Prometheus скрейпит оба инстанса (`app-a:8080`, `app-b:8080` 
 
 ```bash
 cd deploy && docker compose up -d
+# перед проверкой экспортируйте значение RATE_LIMIT_CLIENT_1_API_KEY из deploy/.env в shell
+export RATE_LIMIT_CLIENT_1_API_KEY='<значение из deploy/.env>'
 # трафик + событие
-for i in 1 2 3; do curl -s http://localhost:8081/v1/account/1 >/dev/null; done
-curl -X POST localhost:8081/v1/account/1/freeze -H 'Content-Type: application/json' -d '{"changedByUserId":1}'
+for i in 1 2 3; do curl -s -H "X-API-Key: $RATE_LIMIT_CLIENT_1_API_KEY" http://localhost:8081/v1/account/1 >/dev/null; done
+curl -X POST localhost:8081/v1/account/1/freeze -H "X-API-Key: $RATE_LIMIT_CLIENT_1_API_KEY" -H 'Content-Type: application/json' -d '{"changedByUserId":1}'
 # все таргеты Prometheus должны быть up
 curl -s localhost:9090/api/v1/targets | jq '.data.activeTargets[] | {job: .labels.job, health}'
 ```
@@ -58,27 +60,37 @@ Grafana: http://localhost:3000 (admin/admin).
 
 ## Rate limiting (ACC-107)
 
-Метки: `client`, `endpoint` (категория лимита: get-account/freeze/transfer/default), `result` (`accepted` / `rejected` = 429 / `counted` = 404-405 без refund).
+Лимитер учитывает входящие запросы под настроенным префиксом отдельно от итоговых HTTP-ответов. Поэтому во время задержки вход может опережать ответы. Запрос с неизвестным или отсутствующим ключом входит в общий трафик и в 401, но у него нет метки `client`. Служебные маршруты вне префикса в эти метрики не входят.
 
 | Метрика | Что показывает |
 |---|---|
-| `rate_limit_requests_total{client,endpoint,result}` | исход каждого запроса по клиенту и категории лимита |
-| `rate_limit_refunds_total{client,endpoint}` | 4xx/5xx вернули слот (кроме 404/405 — они `counted`) |
+| `rate_limit_enabled` | 1 — лимитер включён, 0 — выключен. Ряд присутствует в обоих режимах. |
+| `rate_limit_incoming_total` | Все входящие запросы под префиксом при включённом лимитере, включая 401 и 429. |
+| `rate_limit_client_incoming_total{client,endpoint}` | Входящие запросы клиентов с действующим ключом. |
+| `rate_limit_http_outcomes_total{result}` | `accepted` — 2xx/3xx, `unauthorized` — 401 без действующего ключа, `client_error` — остальные 4xx, кроме 429 лимитера, `server_error` — 5xx, `rejected` — ответ 429 лимитера, `aborted` — HTTP-обработка оборвалась. |
+| `rate_limit_requests_total{client,endpoint,result}` | Исходы по известным клиентам. `counted` выделяет 404/405. `rejected` считает решения лимитера об отказе и сохраняет действующий алерт. |
+| `rate_limit_refund_results_total{client,endpoint,result}` | `returned` — слот вернули, `no_slot` — слота больше нет, `unconfirmed` — Redis не подтвердил результат. |
+| `rate_limit_refunds_total{client,endpoint}` | Только подтверждённые возвраты. 404/405 по-прежнему расходуют квоту. |
 | `rate_limit_window_usage_ratio{client,endpoint}` | заполненность окна 0..1 (обновляется только на reserve — при молчащем клиенте замораживается; алерт-база дополнена rejected-rate) |
 | `rate_limit_eval_seconds{op,outcome}` | латентность EVAL в Redis, гистограмма (p99 alert > 50ms) |
-| `rate_limit_outage_total{client}` | Redis недоступен → fail-closed 503 (Q7) |
-| `rate_limit_unauthorized_total` | 401 без ключа: не тратит лимит |
+| `rate_limit_outage_total{client}` | Сбой Redis при резервировании, независимо от стратегии. |
+| `rate_limit_outage_strategy_total{strategy}` | `reject` отправляет 503, `allow` пропускает запрос до контроллера. |
+| `rate_limit_unauthorized_total` | 401 без действующего ключа. Квота не расходуется. |
 | `rate_limit_in_flight_reservations` | запросы между reserve и refund |
 | `rate_limit_redis_errors_total{op}` | ошибки Redis по операции reserve/refund |
 
-НФТ тикета «среднее + максимальное кол-во запросов для пользака» считается в Prometheus из сырых счётчиков (Redis хранит только счётчик окна, Q8); обе панели есть в дашборде:
+Avg/max показывают ответы без ошибок (2xx/3xx) по клиенту и категории ручки. Для каждого экземпляра сначала вычисляется прирост счётчика за минуту, затем значения экземпляров складываются. Среднее и максимум берутся за последние 15 минут.
 
-```promql
-avg_over_time(sum by (client, endpoint) (increase(rate_limit_requests_total[60s]))[15m:60s])
-max_over_time(sum by (client, endpoint) (increase(rate_limit_requests_total[60s]))[15m:60s])
-```
+При выключенном лимитере его счётчики перестают расти, а история остаётся видна. Строка статуса различает отсутствие событий, ожидание первых измерений и отсутствие доступных метрик. Если метрики отдаёт один экземпляр, графики показывают его данные с пометкой о неполном покрытии.
 
 Алерты (`deploy/prometheus/alerts.yaml`, группа `rate-limit`): `RateLimiterOutage` (critical), `RateLimitEvalSlowP99`, `ClientNearRateLimit` (usage_ratio > 0.9 —⚠️ gauge замораживается при молчащем клиенте) и `ClientRejectedSpike` (стабильные 429 — активность-базированный комплемент).
 
-Дашборд: `deploy/grafana/rate-limit-dashboard.json` (9 панелей, включая avg/max).
-Ручная проверка: `deploy/rate-limit-load.sh [nominal|over]` — `over` шлёт `LIMIT_PER_MINUTE+50` параллельных GET против окна и обязан дать хвост 429 (насыщение именно GET'ами: 409 от freeze рефандится и окно не насыщает).
+### Обновление дашборда
+
+1. Обновить `app-a` и `app-b`, сохраняя текущий JSON на хосте Grafana до завершения проверки.
+2. Проверить в Prometheus, что `rate_limit_enabled{job="job-prep"}` и `rate_limit_incoming_total{job="job-prep"}` есть для `app-a` и `app-b`.
+3. Заменить `deploy/grafana/rate-limit-dashboard.json` на хосте Grafana. Если нужно перечитать файл, из каталога `deploy` запустить `docker compose up -d --no-deps --force-recreate grafana`. Для отката вернуть предыдущую версию того же JSON.
+
+На локальном стенде сверяем прирост счётчиков для пяти HTTP-ответов: 200, 401, 409, 429 и 500. Ожидаем пять входящих, один ответ без ошибки, два 4xx в общей группе, один 5xx и один 429 в отдельной группе. Точные количества проверяем по разнице исходных счётчиков. Панели показывают скорость за интервал и могут выдавать дробные значения.
+
+Для отдельной проверки насыщения можно использовать `deploy/rate-limit-load.sh [nominal|over]`. Режим `over` должен дать хвост 429.

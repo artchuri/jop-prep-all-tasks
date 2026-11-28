@@ -20,12 +20,31 @@ end
 
 redis.call('DECR', KEYS[1])
 
-local remainder = window - elapsed
-local retry_after = remainder
-if prev > 0 then
-    local needed = math.ceil((used - limit) / (prev / window))
-    if needed < retry_after then retry_after = needed end
+-- Find the first whole second at which the restored snapshot would admit a
+-- request. Keep the limit fixed at the value used for this rejected request.
+local current = curr - 1
+local function fits(seconds)
+    local at = elapsed + seconds * 1000
+    local projected
+    if at < window then
+        projected = current + 1 + prev * (1 - at / window)
+    elseif at < 2 * window then
+        projected = current * (1 - (at - window) / window) + 1
+    else
+        projected = 1
+    end
+    return projected <= limit
 end
-if retry_after < 1 then retry_after = 1 end
-return {'0', tostring(math.floor(retry_after)), tostring(math.floor((used - 1) * 100))}
+
+local low = 1
+local high = math.ceil((2 * window - elapsed) / 1000)
+while low < high do
+    local middle = math.floor((low + high) / 2)
+    if fits(middle) then
+        high = middle
+    else
+        low = middle + 1
+    end
+end
+return {'0', tostring(low * 1000), tostring(math.floor((used - 1) * 100))}
 
